@@ -163,6 +163,16 @@ td:first-child,th:first-child{text-align:left}
 .pl button.pt{width:120px;height:120px;padding:0;border:1px solid var(--line);border-radius:10px;background:#fff;overflow:hidden;cursor:pointer}
 .pl button.pt img{width:100%;height:100%;object-fit:cover;display:block}
 .pl button.pneu{width:120px;height:120px;border:2px dashed var(--line);border-radius:10px;background:var(--bg);color:var(--muted);font:inherit;font-weight:600;font-size:14px;cursor:pointer}
+#refPlakat.ziel .pl{outline:3px dashed var(--ok);outline-offset:4px;border-radius:12px}
+.seitenwahl{position:fixed;inset:0;background:var(--bg);z-index:31;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+.seitenwahl .sw-bar{display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:10px 12px;border-bottom:1px solid var(--line)}
+.seitenwahl .sw-bar b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:40ch}
+.seitenwahl .sw-zahl{margin-right:auto}
+.seitenwahl .sw-raster{flex:1;overflow:auto;display:flex;flex-wrap:wrap;gap:12px;padding:12px;align-content:flex-start;-webkit-overflow-scrolling:touch}
+.seitenwahl .sw-s{display:flex;flex-direction:column;align-items:center;gap:4px;padding:6px;border:2px solid var(--line);border-radius:10px;background:#fff;cursor:pointer;opacity:.45;font:inherit}
+.seitenwahl .sw-s.an{border-color:var(--ok);opacity:1}
+.seitenwahl .sw-bild{width:160px;height:220px;display:flex;align-items:center;justify-content:center}
+.seitenwahl .sw-bild canvas{max-width:160px;max-height:220px;box-shadow:0 1px 3px rgba(0,0,0,.25)}
 .bildansicht{position:fixed;inset:0;background:#111;z-index:30;display:flex;flex-direction:column;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
 .bildansicht .ba-bar{display:flex;gap:8px;flex-wrap:wrap;padding:8px;justify-content:flex-end;background:#111}
 .bildansicht .ba-bar .muted{color:#aaa;margin-right:auto;align-self:center;padding-left:6px}
@@ -235,7 +245,7 @@ kbd{border:1px solid var(--line);border-bottom-width:2px;border-radius:5px;paddi
 <div id="toast"></div>
 <div id="druck"></div>
 <input type="file" id="importdatei" accept=".json,application/json,text/plain" hidden>
-<input type="file" id="plakatdatei" accept="image/*" multiple hidden>
+<input type="file" id="plakatdatei" accept="image/*,application/pdf,.pdf" multiple hidden>
 <script src="jspdf.umd.min.js"></script>
 <script src="jspdf.plugin.autotable.min.js"></script>
 <script>
@@ -341,7 +351,7 @@ function neuerStand(){return{
   schueler:{'7d':[],'7e':[]},noten:{},mDaten:{},kaDaten:{'7d':{},'7e':{}},listen:{'7d':[],'7e':[]},kbuch:{'7d':[],'7e':[]},
   letzteSicherung:null,
 }}
-const APP_VERSION='27';
+const APP_VERSION='28';
 const DBN='unterricht2026', STORE='kv';
 let dbP=null;
 function idb(){return dbP??=new Promise((res,rej)=>{const r=indexedDB.open(DBN,1);r.onupgradeneeded=()=>r.result.createObjectStore(STORE);r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)})}
@@ -1100,8 +1110,57 @@ const refLeer=r=>!r.thema?.trim()&&!(r.punkte||[]).length&&!r.protokoll.length&&
 function plakatHtml(sid,rid,r){
   const D=`data-sid="${sid}" data-rid="${rid}"`,B=r.bilder||[];
   return `<div class="pl">${B.map((b,i)=>`<button class="pt" data-act="refBildZeigen" ${D} data-bid="${b.id}" aria-label="Plakatfoto ${i+1} ansehen"><img data-bild="${b.id}" alt=""></button>`).join('')}
-    <button class="pneu" data-act="refBildNeu" ${D}>📷<br>${B.length?'weiteres Foto':'Plakat fotografieren'}</button></div>
-    <p class="hint">Foto aufnehmen oder aus der Fotomediathek wählen (auch mehrere, z. B. bei großen Plakaten). Antippen öffnet das Foto groß; dort drehen oder entfernen. Die Fotos kommen mit in den Bewertungsbogen und in die Sicherung.</p>`;
+    <button class="pneu" data-act="refBildNeu" ${D}>📷<br>${B.length?'weiteres Foto':'Plakat fotografieren'}<br><span class="small">oder PDF/Bild hierher ziehen</span></button></div>
+    <p class="hint">Foto aufnehmen, aus der Fotomediathek oder „Dateien“ wählen (auch mehrere, z. B. bei großen Plakaten) oder Bilder und PDFs auf dieses Feld ziehen. Bei mehrseitigen PDFs wählst du die Seiten aus; jede Seite wird ein Bild. Antippen öffnet das Bild groß; dort drehen oder entfernen. Die Bilder kommen mit in den Bewertungsbogen und in die Sicherung.</p>`;
+}
+/* PDF → Bilder: pdf.js wird erst beim ersten PDF nachgeladen (pdfjs.js, Worker pdfjs.worker.js) */
+let PDFJS=null;
+function pdfjsLaden(){
+  return PDFJS??=new Promise((res,rej)=>{
+    if(window.pdfjsLib)return res(window.pdfjsLib);
+    const s=document.createElement('script');s.src='pdfjs.js';
+    s.onload=()=>{if(!window.pdfjsLib)return rej(new Error('pdf.js nicht verfügbar'));pdfjsLib.GlobalWorkerOptions.workerPort=new Worker('pdfjs.worker.js');res(pdfjsLib)};
+    s.onerror=()=>{PDFJS=null;rej(new Error('pdf.js konnte nicht geladen werden (offline vor dem ersten Laden?)'))};
+    document.head.appendChild(s);
+  });
+}
+const istPdf=f=>f.type==='application/pdf'||/\.pdf$/i.test(f.name||'');
+async function pdfSeiteRendern(doc,nr,max){
+  const p=await doc.getPage(nr),v1=p.getViewport({scale:1}),v=p.getViewport({scale:max/Math.max(v1.width,v1.height)});
+  const c=document.createElement('canvas');c.width=Math.round(v.width);c.height=Math.round(v.height);
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);
+  await p.render({canvasContext:x,viewport:v}).promise;p.cleanup();
+  return c;
+}
+/* Seitenauswahl bei mehrseitigen PDFs; liefert die gewählten Seitennummern (leer = abbrechen) */
+function pdfSeitenWaehlen(doc,name){
+  return new Promise(res=>{
+    const n=doc.numPages,wahl=new Set(Array.from({length:n},(_,i)=>i+1));
+    const ov=document.createElement('div');ov.className='seitenwahl';
+    ov.innerHTML=`<div class="sw-bar"><b>${esc(name)}</b><span class="muted small sw-zahl"></span>
+      <button class="btn" data-t="alle">Alle</button><button class="btn" data-t="keine">Keine</button><button class="btn" data-t="ab">Abbrechen</button><button class="btn prim" data-t="ok">Übernehmen</button></div>
+      <div class="sw-raster">${Array.from({length:n},(_,i)=>`<button class="sw-s an" data-s="${i+1}"><span class="sw-bild"></span><span class="small">Seite ${i+1}</span></button>`).join('')}</div>`;
+    document.body.appendChild(ov);
+    const zeig=()=>{$('.sw-zahl',ov).textContent=`${wahl.size} von ${n} Seiten gewählt`;ov.querySelectorAll('.sw-s').forEach(b=>b.classList.toggle('an',wahl.has(+b.dataset.s)));$('[data-t=ok]',ov).disabled=!wahl.size};
+    let fertig=false;const ende=w=>{fertig=true;ov.remove();res(w)};
+    ov.addEventListener('click',e=>{
+      const s=e.target.closest('[data-s]');if(s){const k=+s.dataset.s;wahl.has(k)?wahl.delete(k):wahl.add(k);return zeig()}
+      const t=e.target.closest('[data-t]')?.dataset.t;
+      if(t==='alle')for(let i=1;i<=n;i++)wahl.add(i);else if(t==='keine')wahl.clear();
+      else if(t==='ab')return ende([]);else if(t==='ok')return ende([...wahl].sort((a,b)=>a-b));
+      zeig()});
+    zeig();
+    (async()=>{for(let i=1;i<=n&&!fertig;i++){try{const c=await pdfSeiteRendern(doc,i,220);$(`[data-s="${i}"] .sw-bild`,ov)?.appendChild(c)}catch{}}})();
+  });
+}
+async function pdfZuBildern(f){
+  const lib=await pdfjsLaden(),doc=await lib.getDocument({data:new Uint8Array(await f.arrayBuffer())}).promise;
+  try{
+    const seiten=doc.numPages>1?await pdfSeitenWaehlen(doc,f.name||'PDF'):[1],aus=[];
+    if(seiten.length)toast(`${seiten.length} Seite${seiten.length>1?'n werden':' wird'} übernommen …`);
+    for(const s of seiten){const c=await pdfSeiteRendern(doc,s,2400);aus.push({src:c.toDataURL('image/jpeg',.82),w:c.width,h:c.height})}
+    return aus;
+  }finally{doc.destroy()}
 }
 async function bilderFuellen(box){
   for(const img of box?.querySelectorAll('img[data-bild]')||[]){try{const s=await bildLaden(img.dataset.bild);if(s)img.src=s}catch{}}
@@ -1119,12 +1178,18 @@ function bildRendern(img,max,drehen){
 }
 async function plakatHinzu(sid,rid,files){
   const r=refVon(sid,rid);if(!r||!files.length)return;
-  toast(files.length>1?`${files.length} Fotos werden übernommen …`:'Foto wird übernommen …');
+  const fotos=files.filter(f=>!istPdf(f));
+  if(fotos.length)toast(fotos.length>1?`${fotos.length} Fotos werden übernommen …`:'Foto wird übernommen …');
   let n=0;
+  const ablegen=async b=>{const id=uid();await bildSchreiben(id,b.src);(r.bilder??=[]).push({id,w:b.w,h:b.h});n++};
   for(const f of files){
+    if(istPdf(f)){
+      try{for(const b of await pdfZuBildern(f))await ablegen(b)}
+      catch(e){alert(`„${f.name}“ konnte nicht übernommen werden: ${e.message}`)}
+      continue;
+    }
     const url=URL.createObjectURL(f);
-    try{const b=bildRendern(await bildAusUrl(url),2400,false),id=uid();
-      await bildSchreiben(id,b.src);(r.bilder??=[]).push({id,w:b.w,h:b.h});n++}
+    try{await ablegen(bildRendern(await bildAusUrl(url),2400,false))}
     catch(e){alert(`„${f.name}“ konnte nicht übernommen werden: ${e.message}`)}
     finally{URL.revokeObjectURL(url)}
   }
@@ -1149,6 +1214,17 @@ function plakatZeigen(sid,rid,bid){
   });
 }
 $('#plakatdatei').addEventListener('change',e=>{const el=e.target,f=[...el.files];el.value='';plakatHinzu(el.dataset.sid,el.dataset.rid,f)});
+/* Ziehen und Ablegen aufs Plakatfeld (Mac: aus Finder/Vorschau; iPad: aus „Dateien“ in geteilter Ansicht) */
+const hatDateien=e=>[...(e.dataTransfer?.types||[])].includes('Files');
+document.addEventListener('dragover',e=>{if(!hatDateien(e))return;e.preventDefault();
+  const z=e.target.closest?.('#refPlakat');e.dataTransfer.dropEffect=z?'copy':'none';
+  document.querySelectorAll('#refPlakat.ziel').forEach(x=>x!==z&&x.classList.remove('ziel'));z?.classList.add('ziel')});
+document.addEventListener('dragleave',e=>{const z=e.target.closest?.('#refPlakat');if(z&&!z.contains(e.relatedTarget))z.classList.remove('ziel')});
+document.addEventListener('drop',e=>{if(!hatDateien(e))return;e.preventDefault();
+  const z=e.target.closest?.('#refPlakat');document.querySelectorAll('#refPlakat.ziel').forEach(x=>x.classList.remove('ziel'));if(!z)return;
+  const k=$('[data-act="refBildNeu"]',z),f=[...e.dataTransfer.files].filter(f=>istPdf(f)||f.type.startsWith('image/'));
+  if(!f.length)return toast('Nur Bilder und PDFs können übernommen werden');
+  plakatHinzu(k.dataset.sid,k.dataset.rid,f)});
 const pzArt=x=>x[0]==='+'?'plus':x[0]==='-'||x[0]==='−'?'minus':x[0]==='?'?'frage':'';
 const pzHtml=(sid,rid,p)=>`<div class="pz ${pzArt(p.x)}" data-pz="${p.id}"><span class="zt">${esc(p.t)}</span><span class="ptx">${esc(p.x)}</span><button class="icon" data-act="refPzWeg" data-sid="${sid}" data-rid="${rid}" data-pid="${p.id}" aria-label="Zeile löschen" tabindex="-1">✕</button></div>`;
 function refSlot(sid,r){if(r.c)return r.c;const h=r.d<=HJ_ENDE?1:2,n=S.noten[sid]||{};return [h+'-M1',h+'-M2'].find(c=>!n[c])||h+'-M2'}
