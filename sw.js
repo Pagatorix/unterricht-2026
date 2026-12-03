@@ -1,5 +1,5 @@
 // Offline-Betrieb: erst Netz (für Updates), bei fehlender Verbindung Cache.
-const V = 'u26-v28';
+const V = 'u26-v29';
 const DATEIEN = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-512.png', './jspdf.umd.min.js', './jspdf.plugin.autotable.min.js', './pdfjs.js', './pdfjs.worker.js'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(V).then(c => c.addAll(DATEIEN)));
